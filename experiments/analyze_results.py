@@ -1,6 +1,5 @@
 from pathlib import Path
 import matplotlib.pyplot as plt
-import numpy as np
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -11,101 +10,64 @@ FIGURES_DIR.mkdir(parents=True, exist_ok=True)
 
 def main():
     runs_path = RESULTS_DIR / "resultados_experimentos.csv"
-    summary_path = RESULTS_DIR / "resumen_experimentos.csv"
+    if not runs_path.exists():
+        raise FileNotFoundError("No existe resultados_experimentos.csv. Ejecuta primero python -m experiments.run_experiment")
 
-    if not runs_path.exists() or not summary_path.exists():
-        raise FileNotFoundError(
-            f"No se encontraron los CSV en {RESULTS_DIR}. Ejecuta primero 'python -m experiments.run_experiment'."
-        )
+    df = pd.read_csv(runs_path)
+    required = {"funcion", "configuracion", "best_cost", "tiempo_segundos", "fes_usadas"}
+    missing = required.difference(df.columns)
+    if missing:
+        raise ValueError(f"Faltan columnas obligatorias en el CSV: {sorted(missing)}")
 
-    df_runs = pd.read_csv(runs_path)
-    df_summary = pd.read_csv(summary_path)
+    for col in ["best_cost", "tiempo_segundos", "fes_usadas"]:
+        df[col] = pd.to_numeric(df[col], errors="raise")
 
-    # Asegurar tipos numéricos por si se guardaron formateados en el CSV
-    for col in ["best_cost", "tiempo_segundos", "fes_usadas", "iteraciones"]:
-        if col in df_runs.columns:
-            df_runs[col] = pd.to_numeric(df_runs[col], errors="coerce")
-
-    for col in [
-        "mejor_resultado",
-        "peor_resultado",
-        "mediana",
-        "promedio",
-        "desviacion_estandar",
-        "tiempo_promedio_s",
-    ]:
-        if col in df_summary.columns:
-            df_summary[col] = pd.to_numeric(df_summary[col], errors="coerce")
-
-    print("=== MEJOR CONFIGURACIÓN POR FUNCIÓN (SEGÚN PROMEDIO) ===")
-    mejores = (
-        df_summary.sort_values("promedio", ascending=True)
-        .groupby("funcion", as_index=False)
-        .first()
+    summary = (
+        df.groupby(["funcion", "configuracion"], as_index=False)
+        .agg(promedio=("best_cost", "mean"), mediana=("best_cost", "median"),
+             desviacion_estandar=("best_cost", "std"), mejor=("best_cost", "min"),
+             peor=("best_cost", "max"), tiempo_promedio_s=("tiempo_segundos", "mean"),
+             fes_min=("fes_usadas", "min"), fes_max=("fes_usadas", "max"))
     )
-    print(
-        mejores[
-            ["funcion", "configuracion", "promedio", "desviacion_estandar", "mejor_resultado"]
-        ].to_string(index=False)
-    )
+    summary.to_csv(RESULTS_DIR / "resumen_analisis.csv", index=False, float_format="%.17g")
 
-    # 1. Boxplots por función
-    for func, grupo in df_runs.groupby("funcion"):
-        orden_cfg = (
-            grupo.groupby("configuracion")["best_cost"]
-            .mean()
-            .sort_values()
-            .index.tolist()
-        )
-        datos_box = [
-            grupo[grupo["configuracion"] == cfg]["best_cost"].dropna().to_numpy()
-            for cfg in orden_cfg
-        ]
+    print("\n=== MEJOR CONFIGURACIÓN POR FUNCIÓN (MENOR PROMEDIO) ===")
+    best = summary.loc[summary.groupby("funcion")["promedio"].idxmin()]
+    print(best[["funcion", "configuracion", "promedio", "mediana",
+                "desviacion_estandar", "mejor", "tiempo_promedio_s"]].to_string(index=False))
 
-        # Evitar error en escala logarítmica si hay valores <= 0
-        valores_positivos = np.concatenate([d[d > 0] for d in datos_box if np.any(d > 0)] or [np.array([])])
-        usar_log = valores_positivos.size > 0
-
-        if usar_log:
-            piso = float(np.min(valores_positivos)) * 0.1
-            datos_plot = [np.where(d > 0, d, piso) for d in datos_box]
-        else:
-            datos_plot = datos_box
-
-        fig, ax = plt.subplots(figsize=(9, 5))
-        ax.boxplot(datos_plot, tick_labels=orden_cfg, patch_artist=True)
-        if usar_log:
-            ax.set_yscale("log")
-            ax.set_ylabel("Mejor costo (escala log)")
-        else:
-            ax.set_ylabel("Mejor costo")
-
-        ax.set_title(f"Sensibilidad de parámetros en {func}")
-        ax.grid(axis="y", linestyle="--", alpha=0.5)
-        plt.xticks(rotation=20, ha="right")
+    # Boxplots: se grafican los datos originales. No se sustituyen ceros.
+    for function, group in df.groupby("funcion"):
+        ordered = (group.groupby("configuracion")["best_cost"].mean()
+                   .sort_values().index.tolist())
+        values = [group.loc[group["configuracion"] == name, "best_cost"].dropna().to_numpy()
+                  for name in ordered]
+        fig, ax = plt.subplots(figsize=(11, 6))
+        ax.boxplot(values, tick_labels=ordered, showmeans=True)
+        ax.set_title(f"Distribución de resultados — {function}")
+        ax.set_ylabel("Mejor valor de la función objetivo")
+        ax.set_xlabel("Configuración")
+        ax.grid(axis="y", linestyle="--", alpha=0.45)
+        ax.tick_params(axis="x", rotation=25)
         fig.tight_layout()
-
-        out_path = FIGURES_DIR / f"boxplot_{func.lower().replace(' ', '_')}.png"
-        fig.savefig(out_path, dpi=300)
+        fig.savefig(FIGURES_DIR / f"boxplot_{function.lower()}.png", dpi=300)
         plt.close(fig)
 
-    # 2. Gráfica de tiempo promedio usando la columna correcta
-    col_tiempo = "tiempo_promedio_s" if "tiempo_promedio_s" in df_summary.columns else "tiempo_promedio"
-    pivot_tiempo = df_summary.pivot(index="funcion", columns="configuracion", values=col_tiempo)
-
-    fig, ax = plt.subplots(figsize=(10, 5))
-    pivot_tiempo.plot(kind="bar", ax=ax)
-    ax.set_ylabel("Tiempo promedio (s)")
-    ax.set_title("Tiempo de ejecución promedio por función y configuración")
-    ax.grid(axis="y", linestyle="--", alpha=0.5)
-    plt.xticks(rotation=15, ha="right")
+    # Tiempo promedio.
+    pivot = summary.pivot(index="funcion", columns="configuracion", values="tiempo_promedio_s")
+    fig, ax = plt.subplots(figsize=(12, 6))
+    pivot.plot(kind="bar", ax=ax)
+    ax.set_title("Tiempo promedio por función y configuración")
+    ax.set_ylabel("Tiempo (s)")
+    ax.set_xlabel("Función")
+    ax.grid(axis="y", linestyle="--", alpha=0.45)
+    ax.tick_params(axis="x", rotation=15)
     fig.tight_layout()
-
-    tiempo_path = FIGURES_DIR / "tiempo_promedio.png"
-    fig.savefig(tiempo_path, dpi=300)
+    fig.savefig(FIGURES_DIR / "tiempo_promedio.png", dpi=300)
     plt.close(fig)
 
-    print(f"\nGráficas guardadas en: {FIGURES_DIR}")
+    print(f"\nAnálisis guardado en {RESULTS_DIR / 'resumen_analisis.csv'}")
+    print(f"Figuras guardadas en {FIGURES_DIR}")
 
 
 if __name__ == "__main__":
