@@ -1,281 +1,146 @@
+"""Ejecuta un diseño de experimentos reproducible para Cheetah Optimizer.
 
-import csv
+Desde la raíz del proyecto:
+    python -m experiments.run_experiment
+"""
+
 import time
-import statistics
 from pathlib import Path
+
+import numpy as np
+import pandas as pd
 
 from src.benchmarks import get_benchmark_functions
 from src.co_algorithm import cheetah_optimizer
 
-
-# ==========================================
-# RUTAS DEL PROYECTO
-# ==========================================
-
 ROOT = Path(__file__).resolve().parent.parent
-
 RESULTS_DIR = ROOT / "results"
-RESULTS_DIR.mkdir(exist_ok=True)
+RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
+DIMENSION_ND = 10
+FUNCIONES = get_benchmark_functions(dim_nd=DIMENSION_ND)
 
-# ==========================================
-# CONFIGURACION DE LAS FUNCIONES
-# ==========================================
-
-funciones = get_benchmark_functions(dim_nd=10)
-
-
-# ==========================================
-# CONFIGURACIONES DEL ALGORITMO CO
-# ==========================================
-
-configuraciones = [
-    {
-        "nombre": "Original",
-        "n": 6,
-        "m": 2,
-        "alpha_scale": 0.0001,
-        "r_check_scale": 1.0,
-        "use_improvement_rule": False
-    },
-    {
-        "nombre": "Poblacion media",
-        "n": 10,
-        "m": 2,
-        "alpha_scale": 0.0001,
-        "r_check_scale": 1.0,
-        "use_improvement_rule": False
-    },
-    {
-        "nombre": "Poblacion alta",
-        "n": 20,
-        "m": 2,
-        "alpha_scale": 0.0001,
-        "r_check_scale": 1.0,
-        "use_improvement_rule": False
-    },
-    {
-        "nombre": "Mayor movimiento",
-        "n": 6,
-        "m": 2,
-        "alpha_scale": 0.0005,
-        "r_check_scale": 1.0,
-        "use_improvement_rule": False
-    },
-    {
-        "nombre": "Menor escala de ataque",
-        "n": 6,
-        "m": 2,
-        "alpha_scale": 0.0001,
-        "r_check_scale": 0.5,
-        "use_improvement_rule": False
-    }
+CONFIGURACIONES = [
+    # cinco configuraciones por cada una de las cinco funciones.
+    # Se modifica un parámetro a la vez respecto de la configuración original.
+    {"nombre": "Original", "n": 6, "m": 2, "alpha_scale": 0.0001,
+     "r_check_scale": 1.0, "use_improvement_rule": False},
+    {"nombre": "Poblacion_media", "n": 10, "m": 2, "alpha_scale": 0.0001,
+     "r_check_scale": 1.0, "use_improvement_rule": False},
+    {"nombre": "Poblacion_alta", "n": 20, "m": 2, "alpha_scale": 0.0001,
+     "r_check_scale": 1.0, "use_improvement_rule": False},
+    {"nombre": "Mayor_movimiento", "n": 6, "m": 2, "alpha_scale": 0.0005,
+     "r_check_scale": 1.0, "use_improvement_rule": False},
+    {"nombre": "Menor_escala_ataque", "n": 6, "m": 2, "alpha_scale": 0.0001,
+     "r_check_scale": 0.5, "use_improvement_rule": False},
 ]
-
-
-# ==========================================
-# PARAMETROS GENERALES
-# ==========================================
 
 MAX_FES = 3000
 REPETICIONES = 5
-
-resultados = []
-
-total_pruebas = (
-    len(funciones) *
-    len(configuraciones) *
-    REPETICIONES
-)
-
-prueba_actual = 0
+BASE_SEED = 202600
+CURVE_SAMPLE_EVERY = 10  # reduce el tamaño del CSV sin perder la tendencia general
 
 
-# ==========================================
-# EJECUCION DE LOS EXPERIMENTOS
-# ==========================================
-
-for num_funcion, (nombre, datos) in enumerate(funciones.items()):
-
-    print("\n========================================")
-    print("FUNCION:", datos["name"])
-    print("========================================")
-
-    for num_config, config in enumerate(configuraciones, start=1):
-
-        print("\nConfiguracion:", config["nombre"])
-
-        for repeticion in range(1, REPETICIONES + 1):
-
-            prueba_actual += 1
-
-            # Semilla diferente en cada ejecucion
-            semilla = (
-                10000
-                + num_funcion * 1000
-                + num_config * 10
-                + repeticion
-            )
-
-            inicio = time.perf_counter()
-
-            resultado = cheetah_optimizer(
-                fobj=datos["fobj"],
-                lb=datos["lb"],
-                ub=datos["ub"],
-                dim=datos["dim"],
-                n=config["n"],
-                m=config["m"],
-                max_fes=MAX_FES,
-                alpha_scale=config["alpha_scale"],
-                r_check_scale=config["r_check_scale"],
-                use_improvement_rule=config["use_improvement_rule"],
-                seed=semilla
-            )
-
-            tiempo = time.perf_counter() - inicio
-
-            # Guardar resultados de cada prueba
-            fila = {
-                "funcion": datos["name"],
-                "configuracion": config["nombre"],
-                "repeticion": repeticion,
-                "n": config["n"],
-                "m": config["m"],
-                "max_fes": MAX_FES,
-                "alpha_scale": config["alpha_scale"],
-                "r_check_scale": config["r_check_scale"],
-                "seed": semilla,
-                "best_cost": resultado["best_cost"],
-                "fes": resultado["fes"],
-                "iterations": resultado["iterations"],
-                "tiempo_segundos": tiempo
-            }
-
-            resultados.append(fila)
-
-            print(
-                f"Prueba {prueba_actual}/{total_pruebas} | "
-                f"Repeticion: {repeticion} | "
-                f"Resultado: {resultado['best_cost']:.10f} | "
-                f"Tiempo: {tiempo:.4f}s"
-            )
+def _sample_curve(curve_fes, curve_best):
+    """Conserva puntos cada N FES y siempre conserva el último punto."""
+    frame = pd.DataFrame({"fes": curve_fes, "best_cost": curve_best})
+    sampled = frame[(frame["fes"] % CURVE_SAMPLE_EVERY == 0) | (frame.index == frame.index[-1])]
+    return sampled.drop_duplicates(subset="fes", keep="last")
 
 
-# ==========================================
-# GUARDAR RESULTADOS INDIVIDUALES
-# ==========================================
+def ejecutar_experimentos():
+    resultados = []
+    curvas = []
+    total = len(FUNCIONES) * len(CONFIGURACIONES) * REPETICIONES
+    assert total == 125, f"El diseño debe ejecutar exactamente 125 corridas, pero calcula {total}."
+    actual = 0
 
-campos = [
-    "funcion",
-    "configuracion",
-    "repeticion",
-    "n",
-    "m",
-    "max_fes",
-    "alpha_scale",
-    "r_check_scale",
-    "seed",
-    "best_cost",
-    "fes",
-    "iterations",
-    "tiempo_segundos"
-]
+    for idx_func, datos_func in enumerate(FUNCIONES.values()):
+        print("\n" + "=" * 68)
+        print(f"FUNCIÓN: {datos_func['name']} | dimensión={datos_func['dim']} | "
+              f"dominio=[{datos_func['lb']}, {datos_func['ub']}]")
+        print("=" * 68)
 
-with open(
-    RESULTS_DIR / "resultados_experimentos.csv",
-    "w",
-    newline="",
-    encoding="utf-8-sig"
-) as archivo:
+        for cfg in CONFIGURACIONES:
+            print(f"\nConfiguración: {cfg['nombre']}")
+            for rep in range(1, REPETICIONES + 1):
+                actual += 1
+                # Misma semilla por función/repetición entre configuraciones:
+                # ayuda a controlar parte de la variabilidad aleatoria.
+                seed = BASE_SEED + idx_func * 10000 + rep
 
-    escritor = csv.DictWriter(
-        archivo,
-        fieldnames=campos
+                start = time.perf_counter()
+                out = cheetah_optimizer(
+                    fobj=datos_func["fobj"], lb=datos_func["lb"], ub=datos_func["ub"],
+                    dim=datos_func["dim"], n=cfg["n"], m=cfg["m"],
+                    max_fes=MAX_FES, alpha_scale=cfg["alpha_scale"],
+                    r_check_scale=cfg["r_check_scale"],
+                    use_improvement_rule=cfg["use_improvement_rule"], seed=seed,
+                )
+                elapsed = time.perf_counter() - start
+                error = max(float(out["best_cost"]) - datos_func["global_min"], 0.0)
+                run_id = f"{datos_func['name']}__{cfg['nombre']}__{rep:03d}"
+
+                row = {
+                    "run_id": run_id,
+                    "funcion": datos_func["name"],
+                    "dimension": datos_func["dim"],
+                    "lb": datos_func["lb"], "ub": datos_func["ub"],
+                    "global_min": datos_func["global_min"],
+                    "configuracion": cfg["nombre"], "repeticion": rep,
+                    "n": cfg["n"], "m": cfg["m"], "max_fes": MAX_FES,
+                    "alpha_scale": cfg["alpha_scale"],
+                    "r_check_scale": cfg["r_check_scale"],
+                    "use_improvement_rule": cfg["use_improvement_rule"],
+                    "seed": seed, "best_cost": float(out["best_cost"]),
+                    "error_absoluto": error, "fes_usadas": int(out["fes"]),
+                    "iteraciones": int(out["iterations"]),
+                    "tiempo_segundos": float(elapsed),
+                }
+                resultados.append(row)
+
+                sampled = _sample_curve(out["curve_fes"], out["curve_best"])
+                for point in sampled.itertuples(index=False):
+                    curvas.append({
+                        "run_id": run_id, "funcion": datos_func["name"],
+                        "configuracion": cfg["nombre"], "repeticion": rep,
+                        "seed": seed, "fes": int(point.fes),
+                        "best_cost": float(point.best_cost),
+                    })
+
+                print(f"[{actual}/{total}] rep={rep:02d} | "
+                      f"best={out['best_cost']:.8g} | FES={out['fes']} | {elapsed:.3f}s")
+
+    df_runs = pd.DataFrame(resultados)
+    df_curves = pd.DataFrame(curvas)
+    df_runs.to_csv(RESULTS_DIR / "resultados_experimentos.csv", index=False, float_format="%.17g")
+    df_curves.to_csv(RESULTS_DIR / "curvas_convergencia.csv", index=False, float_format="%.17g")
+
+    summary = (
+        df_runs.groupby(["funcion", "dimension", "configuracion", "n", "m",
+                         "alpha_scale", "r_check_scale", "use_improvement_rule"],
+                        as_index=False)
+        .agg(
+            repeticiones=("best_cost", "count"),
+            mejor_resultado=("best_cost", "min"),
+            peor_resultado=("best_cost", "max"),
+            mediana=("best_cost", "median"),
+            promedio=("best_cost", "mean"),
+            desviacion_estandar=("best_cost", "std"),
+            error_promedio=("error_absoluto", "mean"),
+            tiempo_promedio_s=("tiempo_segundos", "mean"),
+            fes_min=("fes_usadas", "min"),
+            fes_max=("fes_usadas", "max"),
+        )
     )
+    summary.to_csv(RESULTS_DIR / "resumen_experimentos.csv", index=False, float_format="%.17g")
 
-    escritor.writeheader()
-    escritor.writerows(resultados)
-
-
-# ==========================================
-# CALCULAR RESUMEN DE RESULTADOS
-# ==========================================
-
-resumen = []
-
-for nombre in funciones:
-
-    datos_funcion = [
-        r for r in resultados
-        if r["funcion"] == funciones[nombre]["name"]
-    ]
-
-    for config in configuraciones:
-
-        grupo = [
-            r for r in datos_funcion
-            if r["configuracion"] == config["nombre"]
-        ]
-
-        valores = [r["best_cost"] for r in grupo]
-
-        resumen.append({
-            "funcion": funciones[nombre]["name"],
-            "configuracion": config["nombre"],
-            "mejor_resultado": min(valores),
-            "peor_resultado": max(valores),
-            "promedio": statistics.mean(valores),
-            "desviacion_estandar": statistics.pstdev(valores),
-            "tiempo_promedio": statistics.mean(
-                r["tiempo_segundos"] for r in grupo
-            )
-        })
+    print("\n" + "=" * 68)
+    print("EXPERIMENTOS TERMINADOS")
+    print(f"Corridas: {len(df_runs)} | Curvas muestreadas: {len(df_curves)} puntos")
+    print(f"Resultados: {RESULTS_DIR}")
+    print("Verificación FES: máximo observado =", int(df_runs["fes_usadas"].max()))
 
 
-# ==========================================
-# GUARDAR RESUMEN
-# ==========================================
-
-campos_resumen = [
-    "funcion",
-    "configuracion",
-    "mejor_resultado",
-    "peor_resultado",
-    "promedio",
-    "desviacion_estandar",
-    "tiempo_promedio"
-]
-
-with open(
-    RESULTS_DIR / "resumen_experimentos.csv",
-    "w",
-    newline="",
-    encoding="utf-8-sig"
-) as archivo:
-
-    escritor = csv.DictWriter(
-        archivo,
-        fieldnames=campos_resumen
-    )
-
-    escritor.writeheader()
-    escritor.writerows(resumen)
-
-
-# ==========================================
-# FINALIZACION
-# ==========================================
-
-print("\n========================================")
-print("EXPERIMENTOS FINALIZADOS")
-print("========================================")
-
-print("Funciones evaluadas:", len(funciones))
-print("Configuraciones:", len(configuraciones))
-print("Repeticiones:", REPETICIONES)
-print("Total de pruebas:", len(resultados))
-
-print("\nArchivos generados:")
-print(RESULTS_DIR / "resultados_experimentos.csv")
-print(RESULTS_DIR / "resumen_experimentos.csv")
+if __name__ == "__main__":
+    ejecutar_experimentos()
